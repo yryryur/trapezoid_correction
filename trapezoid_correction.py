@@ -1,9 +1,12 @@
-import cv2
-import numpy as np
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from PIL import Image, ImageTk
 import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from my_module.trapezoid_core import compute_square_size, build_perspective_distort_args
+from my_module.magick_utils import run_magick
 
 class TrapezoidCorrection:
     def __init__(self, root):
@@ -105,7 +108,10 @@ class TrapezoidCorrection:
                                  "3. 補正したい領域の4つの角を時計回りにクリック\n"
                                  "4. 台形補正実行ボタンをクリック\n"
                                  "5. 補正画像が自動保存されます\n\n"
-                                 "※マウスを画像上に移動すると拡大図と十字線が表示されます")
+                                 "※マウスを画像上に移動すると拡大図と十字線が表示されます\n"
+                                 "※透視変換は画素の補間(リサンプリング)を伴うため、"
+                                 "ImageMagickで実行しても画素値は変化します"
+                                 "(cropと異なり厳密な無変質にはできません)")
         usage_text.config(state=tk.DISABLED)
         
         # 初期メッセージを表示
@@ -166,107 +172,50 @@ class TrapezoidCorrection:
             return
             
         image_path = self.image_paths[self.current_image_index]
-        
+
         try:
-            # 日本語パスに対応した画像読み込み
-            self.original_image = self.imread_unicode(image_path)
-            if self.original_image is None:
-                messagebox.showerror("エラー", f"画像を読み込めませんでした: {image_path}")
-                return
-                
-            # RGB形式に変換
-            self.original_image = cv2.cvtColor(self.original_image, cv2.COLOR_BGR2RGB)
-            
+            # PILはUnicodeパスをそのまま扱えるため特別な処理は不要
+            self.original_image = Image.open(image_path).convert("RGB")
+
             # 表示用に画像をリサイズ
             self.resize_image_for_display()
-            
+
             # 点をクリア
             self.clear_points()
-            
+
             print(f"画像が正常に読み込まれました: {image_path}")
-            print(f"画像サイズ: {self.original_image.shape}")
-            
+            print(f"画像サイズ: {self.original_image.size}")
+
         except Exception as e:
             messagebox.showerror("エラー", f"画像読み込みエラー: {str(e)}")
             print(f"詳細エラー: {e}")
-            
-    def imread_unicode(self, filename):
-        """日本語パスに対応した画像読み込み"""
-        try:
-            # まず通常の方法で試す
-            img = cv2.imread(filename, cv2.IMREAD_COLOR)
-            if img is not None:
-                return img
-                
-            # 通常の方法で失敗した場合、バイト列として読み込み
-            with open(filename, 'rb') as f:
-                buf = np.frombuffer(f.read(), np.uint8)
-                img = cv2.imdecode(buf, cv2.IMREAD_COLOR)
-                return img
-                
-        except Exception as e:
-            print(f"画像読み込みエラー: {e}")
-            return None
-            
-    def imwrite_unicode(self, filename, img):
-        """日本語パスに対応した画像保存"""
-        try:
-            # 拡張子を取得
-            ext = os.path.splitext(filename)[1].lower()
-            
-            # 適切な拡張子を設定
-            if ext in ['.tiff', '.tif']:
-                encode_param = [cv2.IMWRITE_TIFF_COMPRESSION, 1]
-            elif ext in ['.jpg', '.jpeg']:
-                encode_param = [cv2.IMWRITE_JPEG_QUALITY, 95]
-            elif ext == '.png':
-                encode_param = [cv2.IMWRITE_PNG_COMPRESSION, 3]
-            else:
-                encode_param = []
-            
-            # 画像をエンコード
-            is_success, buf = cv2.imencode(ext, img, encode_param)
-            
-            if is_success:
-                # バイト列として保存
-                with open(filename, 'wb') as f:
-                    f.write(buf)
-                return True
-            else:
-                return False
-                
-        except Exception as e:
-            print(f"画像保存エラー: {e}")
-            return False
-            
+
+
     def resize_image_for_display(self):
         """表示用に画像をリサイズ"""
         if self.original_image is None:
             return
-            
-        h, w = self.original_image.shape[:2]
+
+        w, h = self.original_image.size
         print(f"元画像サイズ: {w}x{h}")
         print(f"キャンバスサイズ: {self.canvas_width}x{self.canvas_height}")
-        
+
         # キャンバスに合わせてスケーリング（余白を考慮）
         margin = 20  # 余白
         scale_w = (self.canvas_width - margin * 2) / w
         scale_h = (self.canvas_height - margin * 2) / h
         self.scale_factor = min(scale_w, scale_h, 1.0)  # 拡大はしない
-        
+
         new_w = int(w * self.scale_factor)
         new_h = int(h * self.scale_factor)
-        
+
         print(f"表示画像サイズ: {new_w}x{new_h}")
         print(f"スケール: {self.scale_factor}")
-        
+
         # 画像をリサイズ
-        self.display_image = cv2.resize(self.original_image, (new_w, new_h))
-        
-        # PILイメージに変換
-        pil_image = Image.fromarray(self.display_image)
-        self.canvas_image = ImageTk.PhotoImage(pil_image)
-        
+        self.display_image = self.original_image.resize((new_w, new_h))
+        self.canvas_image = ImageTk.PhotoImage(self.display_image)
+
         # キャンバスをクリア
         self.canvas.delete("all")
         
@@ -304,7 +253,7 @@ class TrapezoidCorrection:
         
         # 画像内のクリックかチェック
         if (x < 0 or y < 0 or 
-            x >= self.display_image.shape[1] or y >= self.display_image.shape[0]):
+            x >= self.display_image.size[0] or y >= self.display_image.size[1]):
             print("画像外のクリック")
             return
             
@@ -365,7 +314,7 @@ class TrapezoidCorrection:
         
         # 画像内かチェック
         if (x < 0 or y < 0 or 
-            x >= self.display_image.shape[1] or y >= self.display_image.shape[0]):
+            x >= self.display_image.size[0] or y >= self.display_image.size[1]):
             # 画像外の場合は拡大図をクリア
             self.clear_zoom_view()
             return
@@ -419,26 +368,24 @@ class TrapezoidCorrection:
             half_size = self.zoom_size // 2
             
             # 元画像から拡大領域を切り出し
+            img_w, img_h = self.original_image.size
             y1 = max(0, orig_y - half_size)
-            y2 = min(self.original_image.shape[0], orig_y + half_size)
+            y2 = min(img_h, orig_y + half_size)
             x1 = max(0, orig_x - half_size)
-            x2 = min(self.original_image.shape[1], orig_x + half_size)
-            
-            zoom_region = self.original_image[y1:y2, x1:x2]
-            
-            if zoom_region.size == 0:
+            x2 = min(img_w, orig_x + half_size)
+
+            if x2 <= x1 or y2 <= y1:
                 return
-                
+
+            zoom_region = self.original_image.crop((x1, y1, x2, y2))
+
             # 拡大
-            new_height = int(zoom_region.shape[0] * zoom_factor)
-            new_width = int(zoom_region.shape[1] * zoom_factor)
-            
+            new_width = int(zoom_region.width * zoom_factor)
+            new_height = int(zoom_region.height * zoom_factor)
+
             if new_height > 0 and new_width > 0:
-                zoomed_image = cv2.resize(zoom_region, (new_width, new_height), interpolation=cv2.INTER_NEAREST)
-                
-                # PILイメージに変換
-                pil_zoom = Image.fromarray(zoomed_image)
-                
+                zoomed_image = zoom_region.resize((new_width, new_height), Image.NEAREST)
+
                 # 拡大図キャンバスのサイズに合わせて調整
                 canvas_size = 200
                 if new_width > canvas_size or new_height > canvas_size:
@@ -446,10 +393,9 @@ class TrapezoidCorrection:
                     scale = min(canvas_size / new_width, canvas_size / new_height)
                     display_width = int(new_width * scale)
                     display_height = int(new_height * scale)
-                    zoomed_image = cv2.resize(zoomed_image, (display_width, display_height), interpolation=cv2.INTER_NEAREST)
-                    pil_zoom = Image.fromarray(zoomed_image)
-                
-                self.zoom_photo = ImageTk.PhotoImage(pil_zoom)
+                    zoomed_image = zoomed_image.resize((display_width, display_height), Image.NEAREST)
+
+                self.zoom_photo = ImageTk.PhotoImage(zoomed_image)
                 
                 # 拡大図キャンバスを更新
                 self.zoom_canvas.delete("all")
@@ -491,51 +437,20 @@ class TrapezoidCorrection:
             return
             
         try:
-            # 4点の座標を取得
-            src_points = np.array(self.points, dtype=np.float32)
-            
-            # 出力画像のサイズを決定（正方形）
-            # 4点から最大の距離を計算
-            distances = []
-            for i in range(4):
-                for j in range(i+1, 4):
-                    dist = np.sqrt((src_points[i][0] - src_points[j][0])**2 + 
-                                  (src_points[i][1] - src_points[j][1])**2)
-                    distances.append(dist)
-            
-            max_distance = int(max(distances))
-            
-            # 出力画像の4点（正方形）
-            dst_points = np.array([
-                [0, 0],
-                [max_distance, 0],
-                [max_distance, max_distance],
-                [0, max_distance]
-            ], dtype=np.float32)
-            
-            # 透視変換行列を計算
-            matrix = cv2.getPerspectiveTransform(src_points, dst_points)
-            
-            # 透視変換を適用
-            corrected_image = cv2.warpPerspective(self.original_image, matrix, 
-                                                 (max_distance, max_distance))
-            
-            # 保存用にBGRに変換
-            corrected_bgr = cv2.cvtColor(corrected_image, cv2.COLOR_RGB2BGR)
-            
+            # 出力画像のサイズ(正方形の一辺)を4点間の最大距離から決定
+            size = compute_square_size(self.points)
+
             # 保存ファイル名を生成
             original_path = self.image_paths[self.current_image_index]
             base_name = os.path.splitext(original_path)[0]
             output_path = f"{base_name}_squared.tiff"
-            
-            # 画像を保存（日本語パス対応）
-            success = self.imwrite_unicode(output_path, corrected_bgr)
-            
-            if success:
-                messagebox.showinfo("完了", f"台形補正が完了しました。\n保存先: {output_path}")
-            else:
-                messagebox.showerror("エラー", f"画像の保存に失敗しました: {output_path}")
-            
+
+            # 透視変換の実行はImageMagickに行わせる(cv2は使わない)
+            args = build_perspective_distort_args(original_path, output_path, self.points, size)
+            run_magick(args)
+
+            messagebox.showinfo("完了", f"台形補正が完了しました。\n保存先: {output_path}")
+
         except Exception as e:
             messagebox.showerror("エラー", f"台形補正中にエラーが発生しました: {str(e)}")
 

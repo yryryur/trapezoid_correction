@@ -8,8 +8,6 @@ setup(
     author_email="your.email@example.com",
     packages=find_packages(),
     install_requires=[
-        "opencv-python>=4.8.0",
-        "numpy>=1.24.0",
         "Pillow>=10.0.0",
     ],
     python_requires=">=3.8",
